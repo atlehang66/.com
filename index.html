@@ -42,7 +42,7 @@
                     <circle cx="18" cy="20" r="1.4" fill="currentColor" stroke="none"/>
                 </svg>
                 <span class="cart-label">Cart</span>
-                <span id="cart-count" class="cart-count" aria-hidden="true" hidden>0</span>
+                <span id="cart-count" class="cart-count" aria-live="polite" aria-atomic="true" hidden>0</span>
             </button>
             <button id="search-toggle-btn" class="search-toggle-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="search-panel" aria-label="Search products">
                 <svg class="icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -189,6 +189,7 @@
     <div id="notifications-container"></div>
     <!-- Bubbles Animation -->
     <script src="bubbles.js"></script>
+    <script src="cart.js"></script>
 
     <script>
         async function initializeStorefront() {
@@ -474,35 +475,9 @@
            A size must be picked before anything reaches the cart —
            see attemptAddToCart().
         ========================================================= */
-        const CART_STORAGE_KEY = 'com-checkout-cart';
-        function loadCartFromSession() {
-            const saved = sessionStorage.getItem(CART_STORAGE_KEY);
-            if (!saved) return [];
-
-            const parsed = JSON.parse(saved);
-            if (!Array.isArray(parsed)) throw new Error('Saved cart data is invalid.');
-            const products = PRODUCT_CATALOG.reduce((all, category) => all.concat(category.products), []);
-            const restored = parsed.map(item => {
-                const product = item && typeof item.name === 'string'
-                    ? products.find(candidate => item.productId
-                        ? String(candidate.id) === String(item.productId)
-                        : candidate.name === item.name)
-                    : null;
-                if (!product || Number(item.price) !== product.price || item.name !== product.name ||
-                    !SIZE_CHARTS[product.sizeType].options.some(option => option.size === item.size)) {
-                    throw new Error('Saved cart data is invalid.');
-                }
-                return { ...item, productId: product.id, name: product.name, price: product.price.toFixed(2) };
-            });
-            if (restored.length !== parsed.length) {
-                throw new Error('Saved cart data is invalid.');
-            }
-            return restored;
-        }
-
-        function persistCart() {
+        function persistCart(items) {
             try {
-                sessionStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartItems));
+                StoreCart.save(localStorage, items);
                 return true;
             } catch (error) {
                 console.error('Unable to save the cart for checkout.', error);
@@ -515,7 +490,11 @@
         let cartStorageError = false;
         let cartItems = [];
         try {
-            cartItems = loadCartFromSession();
+            const restored = StoreCart.load(localStorage, sessionStorage, catalogData);
+            cartItems = restored.items;
+            if (restored.removedCount) {
+                showNotification('Some saved cart items are no longer available and were removed.', 'warning');
+            }
         } catch (error) {
             cartStorageError = true;
             console.error('Unable to restore the saved cart.', error);
@@ -685,8 +664,6 @@
             if (addToCartInProgress) return;
 
             addToCartInProgress = true;
-            const cartWasDisabled = cartIcon.disabled;
-            cartIcon.disabled = true;
             const originalLabel = trigger ? trigger.textContent : 'Add to Cart';
             if (trigger) {
                 trigger.disabled = true;
@@ -695,7 +672,10 @@
                 trigger.textContent = 'Adding…';
             }
 
-            setTimeout(() => {
+            try {
+                const nextItems = StoreCart.add(cartItems, card.dataset.productId, size, catalogData);
+                if (!persistCart(nextItems)) return;
+                cartItems = nextItems;
                 if (trigger) {
                     trigger.disabled = false;
                     trigger.removeAttribute('aria-busy');
@@ -703,17 +683,7 @@
                     trigger.textContent = originalLabel;
                 }
                 addToCartInProgress = false;
-                cartIcon.disabled = cartWasDisabled;
                 if (closeModalAfter) modal.style.display = 'none';
-
-                cartItems.push({
-                    productId: card.dataset.productId,
-                    name: card.dataset.product,
-                    price: card.dataset.price,
-                    size,
-                    id: Date.now()
-                });
-                persistCart();
                 updateCartCount();
 
                 if (!isSignedUp && !signupPromptDismissed) {
@@ -723,17 +693,28 @@
                 } else {
                     showCartModal();
                 }
-            }, 350);
+            } catch (error) {
+                showNotification(error.message, 'warning');
+            } finally {
+                if (trigger) {
+                    trigger.disabled = false;
+                    trigger.removeAttribute('aria-busy');
+                    trigger.classList.remove('is-loading');
+                    trigger.textContent = originalLabel;
+                }
+                addToCartInProgress = false;
+            }
         }
 
         function updateCartCount() {
-            cartCountEl.textContent = cartItems.length;
-            cartCountEl.hidden = cartItems.length === 0;
+            const quantity = StoreCart.count(cartItems);
+            cartCountEl.textContent = quantity;
+            cartCountEl.hidden = quantity === 0;
             cartIcon.setAttribute(
                 'aria-label',
-                cartItems.length === 0
+                quantity === 0
                     ? 'View cart, empty'
-                    : `View cart, ${cartItems.length} ${cartItems.length === 1 ? 'item' : 'items'}`
+                    : `View cart, ${quantity} ${quantity === 1 ? 'item' : 'items'}`
             );
         }
         updateCartCount();
@@ -754,43 +735,120 @@
             cartModal.className = 'cart-modal';
             const titleId = `cart-title-${Date.now()}`;
             cartModal.setAttribute('aria-labelledby', titleId);
+            const formatUsd = cents => new Intl.NumberFormat('en-US', {
+                style: 'currency',
+                currency: 'USD'
+            }).format(cents / 100);
 
-            let itemsHTML = '';
-            let total = 0;
-            cartItems.forEach((item, index) => {
-                itemsHTML += `<div class="cart-item"><span>${index + 1}. ${escapeHtml(item.name)} <span class="cart-item-size">(Size ${escapeHtml(item.size)})</span></span><span>$${Number(item.price).toFixed(2)}</span></div>`;
-                total += parseFloat(item.price);
-            });
+            function renderCart(focusAction, focusLine) {
+                let subtotalCents = 0;
+                const products = PRODUCT_CATALOG.flatMap(category => category.products);
+                const lines = cartItems.map((item, index) => {
+                    const product = products.find(candidate => String(candidate.id) === String(item.productId));
+                    if (!product) return '';
+                    const unitPriceCents = Math.round(Number(product.price) * 100);
+                    subtotalCents += unitPriceCents * item.quantity;
+                    const line = index;
+                    return `<li class="cart-item">
+                        <div class="cart-line-description">
+                            <strong>${escapeHtml(product.name)}</strong>
+                            <span class="cart-item-size">Size ${escapeHtml(item.size)}</span>
+                            <span>${formatUsd(unitPriceCents)} each · ${formatUsd(unitPriceCents * item.quantity)}</span>
+                        </div>
+                        <div class="cart-line-actions">
+                            <div class="cart-quantity-controls" role="group" aria-label="Quantity for ${escapeHtml(product.name)}, size ${escapeHtml(item.size)}">
+                                <button type="button" data-cart-action="decrease" data-line="${line}" aria-label="Decrease ${escapeHtml(product.name)} size ${escapeHtml(item.size)} quantity" ${item.quantity <= 1 ? 'disabled' : ''}>−</button>
+                                <span aria-live="polite">${item.quantity}</span>
+                                <button type="button" data-cart-action="increase" data-line="${line}" aria-label="Increase ${escapeHtml(product.name)} size ${escapeHtml(item.size)} quantity" ${item.quantity >= StoreCart.maxQuantity ? 'disabled' : ''}>+</button>
+                            </div>
+                            <button class="cart-remove-btn" type="button" data-cart-action="remove" data-line="${line}" aria-label="Remove ${escapeHtml(product.name)}, size ${escapeHtml(item.size)}">Remove</button>
+                        </div>
+                    </li>`;
+                }).join('');
 
-            cartModal.innerHTML = `
-                <div class="cart-modal-content">
-                    <div class="cart-modal-header">
-                        <h2 id="${titleId}">Your Cart</h2>
-                        <button class="cart-close-btn" type="button" aria-label="Close cart">&times;</button>
+                cartModal.innerHTML = `
+                    <div class="cart-modal-content">
+                        <div class="cart-modal-header">
+                            <h2 id="${titleId}">Your Cart</h2>
+                            <button class="cart-close-btn" type="button" aria-label="Close cart">&times;</button>
+                        </div>
+                        ${cartItems.length
+                            ? `<ul class="cart-items">${lines}</ul>`
+                            : '<p class="cart-empty-message">Your cart is empty.</p>'}
+                        <div class="cart-total"><strong>Subtotal: ${formatUsd(subtotalCents)}</strong></div>
+                        <button class="cart-checkout-btn" type="button" ${cartItems.length ? '' : 'disabled'}>Proceed to Checkout</button>
                     </div>
-                    <div class="cart-items">${itemsHTML}</div>
-                    <div class="cart-total"><strong>Total: $${total.toFixed(2)}</strong></div>
-                    <button class="cart-checkout-btn">Proceed to Checkout</button>
-                </div>
-            `;
+                `;
+                if (focusAction !== undefined) {
+                    const focusTarget = cartModal.querySelector(`[data-cart-action="${focusAction}"][data-line="${focusLine}"]`);
+                    if (focusTarget) focusTarget.focus();
+                    else cartModal.querySelector('.cart-close-btn').focus();
+                }
+            }
+
+            renderCart();
 
             document.body.appendChild(cartModal);
             cartModal.addEventListener('close', () => cartModal.remove(), { once: true });
 
-            cartModal.querySelector('.cart-close-btn').addEventListener('click', () => {
-                cartModal.close();
+            cartModal.addEventListener('click', event => {
+                if (event.target.closest('.cart-close-btn')) {
+                    cartModal.close();
+                    return;
+                }
+                if (event.target.closest('.cart-checkout-btn')) {
+                    if (cartItems.length && persistCart(cartItems)) window.location.href = 'checkout.html';
+                    return;
+                }
+                const button = event.target.closest('[data-cart-action]');
+                if (!button) return;
+                const lineIndex = Number(button.dataset.line);
+                const line = cartItems[lineIndex];
+                if (!line) return;
+
+                let nextItems;
+                try {
+                    if (button.dataset.cartAction === 'increase') {
+                        nextItems = StoreCart.setQuantity(cartItems, line.productId, line.size,
+                            line.quantity + 1, catalogData);
+                    } else if (button.dataset.cartAction === 'decrease') {
+                        nextItems = StoreCart.setQuantity(cartItems, line.productId, line.size,
+                            line.quantity - 1, catalogData);
+                    } else {
+                        nextItems = StoreCart.remove(cartItems, line.productId, line.size, catalogData);
+                    }
+                    if (!persistCart(nextItems)) return;
+                    cartItems = nextItems;
+                    updateCartCount();
+                    const action = button.dataset.cartAction;
+                    renderCart(action, lineIndex);
+                } catch (error) {
+                    showNotification(error.message, 'warning');
+                }
+            });
+            cartModal.addEventListener('cart-refresh', () => {
+                const active = document.activeElement;
+                renderCart(active && active.dataset.cartAction, active && active.dataset.line);
             });
 
-            cartModal.querySelector('.cart-checkout-btn').addEventListener('click', () => {
-                if (!persistCart()) return;
-                window.location.href = 'checkout.html';
-            });
-
-            cartModal.addEventListener('click', (e) => {
-                if (e.target === cartModal) cartModal.close();
+            cartModal.addEventListener('click', event => {
+                if (event.target === cartModal) cartModal.close();
             });
             cartModal.showModal();
         }
+
+        window.addEventListener('storage', event => {
+            if (event.key !== StoreCart.storageKey) return;
+            try {
+                cartItems = StoreCart.normalize(event.newValue ? JSON.parse(event.newValue) : [], catalogData).items;
+                updateCartCount();
+                const openCart = document.querySelector('.cart-modal[open]');
+                if (openCart) openCart.dispatchEvent(new Event('cart-refresh'));
+            } catch (error) {
+                console.error('Unable to refresh the cart from another tab.', error);
+                showNotification('The cart could not be refreshed. Reload the page to continue.', 'error');
+            }
+        });
 
         // --- contact modal ---
         contactBtn.addEventListener('click', () => {

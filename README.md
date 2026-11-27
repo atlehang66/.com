@@ -28,6 +28,8 @@ The storefront reads its catalog from a local MySQL database. The private admin 
 
 The seeded products start with untracked stock and no assigned brands. Add brands and assign products in the admin. Product images use a path in the project (for example `images/product.jpg`) or an HTTPS URL; image uploads are not included.
 
+The storefront cart persists in the shopper's browser, combines matching product/size lines, and revalidates saved items and prices against the current catalog. It is not a server-side reservation and does not check live inventory.
+
 Run the focused automated checks with `npm test`.
 
 ## Publishing to GitHub Pages

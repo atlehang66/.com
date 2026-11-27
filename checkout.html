@@ -161,8 +161,8 @@
         </div>
     </dialog>
 
+    <script src="cart.js"></script>
     <script>
-        const CART_STORAGE_KEY = 'com-checkout-cart';
         const USD_TO_ZAR = 16.45;
         const checkoutLayout = document.getElementById('checkout-layout');
         const emptyState = document.getElementById('checkout-empty');
@@ -173,60 +173,77 @@
             emptyState.querySelector('p').textContent = message;
         }
 
-        let cartItems;
-        try {
-            const saved = sessionStorage.getItem(CART_STORAGE_KEY);
-            cartItems = saved ? JSON.parse(saved) : [];
-            if (!Array.isArray(cartItems) || cartItems.some(item =>
-                !item ||
-                typeof item.name !== 'string' ||
-                typeof item.size !== 'string' ||
-                !['string', 'number'].includes(typeof item.price) ||
-                !Number.isFinite(Number(item.price)) ||
-                Number(item.price) < 0
-            )) {
-                throw new Error('Saved cart data is invalid.');
-            }
-        } catch (error) {
-            console.error('Unable to load the checkout cart.', error);
-            showEmptyState('We could not load your saved cart. Return to the store and try again.');
-        }
-
-        if (cartItems && cartItems.length === 0) {
-            showEmptyState('Your cart is empty. Add an item before continuing to checkout.');
-        } else if (cartItems) {
-            const formatZar = amount => new Intl.NumberFormat('en-ZA', {
+        function formatZar(amount) {
+            return new Intl.NumberFormat('en-ZA', {
                 style: 'currency',
                 currency: 'ZAR'
             }).format(amount);
-            const toZar = usd => Math.round((Number(usd) * USD_TO_ZAR + Number.EPSILON) * 100) / 100;
+        }
+
+        async function loadCatalog() {
+            let response = await fetch('/api/products');
+            if (response.status === 404) response = await fetch('./catalog.json');
+            if (!response.ok) throw new Error('The current product catalog could not be loaded.');
+            return response.json();
+        }
+
+        async function renderCheckout() {
+            const catalog = await loadCatalog();
+            const restored = StoreCart.load(localStorage, sessionStorage, catalog);
+            const cartItems = restored.items;
+            if (restored.removedCount) {
+                const notice = document.createElement('p');
+                notice.className = 'checkout-rate-note';
+                notice.setAttribute('role', 'status');
+                notice.textContent = 'Some saved items are no longer available and were removed from your cart.';
+                document.querySelector('.checkout-summary').prepend(notice);
+            }
+            if (cartItems.length === 0) {
+                showEmptyState('Your cart is empty or no longer contains available products. Return to the store to continue.');
+                return;
+            }
+
+            const products = catalog.categories.flatMap(category => category.products || []);
+            const toZar = usdCents => Math.round(usdCents * USD_TO_ZAR) / 100;
             const itemList = document.getElementById('checkout-items');
-            const subtotal = cartItems.reduce((sum, item) => {
-                const itemTotal = toZar(item.price);
+            const subtotalCents = cartItems.reduce((sum, item) => {
+                const product = products.find(candidate => String(candidate.id) === String(item.productId));
+                const unitPriceCents = Math.round(Number(product.price) * 100);
                 const row = document.createElement('li');
                 row.className = 'checkout-item';
 
                 const description = document.createElement('div');
                 description.className = 'checkout-item-description';
                 const name = document.createElement('strong');
-                name.textContent = item.name;
+                name.textContent = product.name;
                 const size = document.createElement('span');
                 size.textContent = `Size ${item.size}`;
-                description.append(name, size);
+                const quantity = document.createElement('span');
+                quantity.textContent = `Quantity ${item.quantity}`;
+                description.append(name, size, quantity);
 
                 const price = document.createElement('strong');
                 price.className = 'checkout-item-price';
-                price.textContent = formatZar(itemTotal);
+                price.textContent = formatZar(toZar(unitPriceCents * item.quantity));
                 row.append(description, price);
                 itemList.appendChild(row);
-                return sum + itemTotal;
+                return sum + unitPriceCents * item.quantity;
             }, 0);
 
             document.getElementById('checkout-item-count').textContent =
-                `${cartItems.length} ${cartItems.length === 1 ? 'item' : 'items'}`;
-            document.getElementById('checkout-subtotal').textContent = formatZar(subtotal);
-            document.getElementById('checkout-total').textContent = formatZar(subtotal);
+                `${StoreCart.count(cartItems)} ${StoreCart.count(cartItems) === 1 ? 'item' : 'items'}`;
+            document.getElementById('checkout-subtotal').textContent = formatZar(toZar(subtotalCents));
+            document.getElementById('checkout-total').textContent = formatZar(toZar(subtotalCents));
         }
+
+        renderCheckout().catch(error => {
+            console.error('Unable to validate the checkout cart.', error);
+            showEmptyState('We could not verify current product details. Return to the store and try again.');
+        });
+
+        window.addEventListener('storage', event => {
+            if (event.key === StoreCart.storageKey) window.location.reload();
+        });
 
         const checkoutForm = document.getElementById('checkout-form');
         const confirmation = document.getElementById('checkout-confirmation');

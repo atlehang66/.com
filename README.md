@@ -28,13 +28,13 @@ The storefront reads its catalog from a local MySQL database. The private admin 
 
 The seeded products start with untracked stock and no assigned brands. Add brands and assign products in the admin. Product images use a path in the project (for example `images/product.jpg`) or an HTTPS URL; image uploads are not included.
 
-The storefront cart persists in the shopper's browser, combines matching product/size lines, and revalidates saved items and prices against the current catalog. It is not a server-side reservation and does not check live inventory.
+Inventory is tracked per product size in the admin. A blank quantity means untracked stock; a quantity of zero makes that size unavailable. The cart checks and caps quantities using the latest catalog data, but it does not reserve or decrement stock because checkout does not create real orders.
 
 Run the focused automated checks with `npm test`.
 
 ## Publishing to GitHub Pages
 
-GitHub Pages cannot run the Node/MySQL admin app. After editing products in the local admin, run `npm run export-catalog` to update the public `catalog.json` snapshot, then commit that file with the storefront changes. The static storefront uses that snapshot when the API is unavailable. Product names, prices, descriptions, categories, brands, and image URLs in this file are public. HTTPS image links are hotlinked, so an image host may block external display; use repository image files or a public image host if that happens.
+GitHub Pages cannot run the Node/MySQL admin app. After editing products or inventory in the local admin, run `npm run export-catalog` to update the public `catalog.json` snapshot, then commit that file with the storefront changes. The static storefront uses that snapshot when the API is unavailable. Product names, prices, descriptions, categories, brands, inventory quantities, and image URLs in this file are public. HTTPS image links are hotlinked, so an image host may block external display; use repository image files or a public image host if that happens.
 
 ## Scope and safety
 

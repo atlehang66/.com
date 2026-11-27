@@ -230,15 +230,18 @@ app.get('/api/products', async (req, res, next) => {
                 c.tagline AS categoryTagline, c.sort_order AS categoryOrder,
                 p.id AS productId, p.title AS productName, p.price, p.description,
                 p.image_url AS image, p.size_type AS sizeType, p.sort_order AS productOrder,
-                b.id AS brandId, b.name AS brandName
+                b.id AS brandId, b.name AS brandName,
+                v.size_value AS variantSize, v.stock_quantity AS variantQuantity
              FROM categories AS c
              LEFT JOIN products AS p ON p.category_id = c.id AND p.status = 'active'
              LEFT JOIN brands AS b ON b.id = p.brand_id AND b.is_active = TRUE
+             LEFT JOIN product_variants AS v ON v.product_id = p.id
              WHERE c.is_active = TRUE
-             ORDER BY c.sort_order, p.sort_order, p.id`
+             ORDER BY c.sort_order, p.sort_order, p.id, v.id`
         );
         const categories = new Map();
         const brands = new Map();
+        const products = new Map();
         rows.forEach(row => {
             if (!categories.has(row.categoryId)) {
                 categories.set(row.categoryId, {
@@ -249,17 +252,29 @@ app.get('/api/products', async (req, res, next) => {
                 });
             }
             if (row.productId === null) return;
-            categories.get(row.categoryId).products.push({
-                id: row.productId,
-                categoryId: row.categorySlug,
-                name: row.productName,
-                price: Number(row.price),
-                description: row.description,
-                image: row.image,
-                sizeType: row.sizeType,
-                brandId: row.brandId,
-                brandName: row.brandName
-            });
+            let product = products.get(row.productId);
+            if (!product) {
+                product = {
+                    id: row.productId,
+                    categoryId: row.categorySlug,
+                    name: row.productName,
+                    price: Number(row.price),
+                    description: row.description,
+                    image: row.image,
+                    sizeType: row.sizeType,
+                    brandId: row.brandId,
+                    brandName: row.brandName,
+                    variants: []
+                };
+                products.set(row.productId, product);
+                categories.get(row.categoryId).products.push(product);
+            }
+            if (row.variantSize !== null) {
+                product.variants.push({
+                    size: row.variantSize,
+                    quantity: row.variantQuantity === null ? null : Number(row.variantQuantity)
+                });
+            }
             if (row.brandId !== null) brands.set(row.brandId, { id: row.brandId, name: row.brandName });
         });
 

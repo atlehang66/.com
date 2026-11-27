@@ -191,11 +191,11 @@
             const catalog = await loadCatalog();
             const restored = StoreCart.load(localStorage, sessionStorage, catalog);
             const cartItems = restored.items;
-            if (restored.removedCount) {
+            if (restored.removedCount || restored.adjustedCount) {
                 const notice = document.createElement('p');
                 notice.className = 'checkout-rate-note';
                 notice.setAttribute('role', 'status');
-                notice.textContent = 'Some saved items are no longer available and were removed from your cart.';
+                notice.textContent = 'Your cart was updated to match current product availability.';
                 document.querySelector('.checkout-summary').prepend(notice);
             }
             if (cartItems.length === 0) {

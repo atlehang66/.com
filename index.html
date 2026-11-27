@@ -300,11 +300,23 @@
            RENDER: quick-nav, category sections, ad banners and
            size-selector markup, all built from the data above.
         ========================================================= */
-        function sizeChipsMarkup(sizeType) {
-            const chart = SIZE_CHARTS[sizeType] || SIZE_CHARTS.accessory;
-            return chart.options.map(opt =>
-                `<button type="button" class="size-chip" data-size="${opt.size}" data-details="${opt.details}">${opt.size}</button>`
-            ).join('');
+        function availableStock(product, size) {
+            if (!Array.isArray(product.variants)) return null;
+            const variant = product.variants.find(item => item.size === size);
+            return !variant ? 0 : variant.quantity === null ? null : Number(variant.quantity);
+        }
+
+        function sizeChipsMarkup(product) {
+            const chart = SIZE_CHARTS[product.sizeType] || SIZE_CHARTS.accessory;
+            return chart.options.map(opt => {
+                const available = availableStock(product, opt.size);
+                const details = available === 0
+                    ? `${opt.details} · Out of stock`
+                    : available !== null && available <= 5
+                        ? `${opt.details} · Only ${available} left`
+                        : opt.details;
+                return `<button type="button" class="size-chip" data-size="${escapeHtml(opt.size)}" data-details="${escapeHtml(details)}" aria-label="${escapeHtml(opt.size)}${available === 0 ? ', out of stock' : available !== null && available <= 5 ? `, ${available} left` : ''}" ${available === 0 ? 'disabled' : ''}>${escapeHtml(opt.size)}</button>`;
+            }).join('');
         }
 
         function renderProductCard(product) {
@@ -322,6 +334,7 @@
             card.dataset.selectedSize = '';
 
             const chart = SIZE_CHARTS[product.sizeType] || SIZE_CHARTS.accessory;
+            const hasAvailableSizes = chart.options.some(option => availableStock(product, option.size) !== 0);
 
             card.innerHTML = `
                 <div class="product-card-media">
@@ -334,11 +347,11 @@
 
                     <div class="size-block">
                         <span class="size-label">${chart.label}</span>
-                        <div class="size-row">${sizeChipsMarkup(product.sizeType)}</div>
+                        <div class="size-row">${sizeChipsMarkup(product)}</div>
                         <p class="size-measurement">Tap a size to see measurements</p>
                     </div>
 
-                    <button class="add-to-cart-btn" type="button">Add to Cart</button>
+                    <button class="add-to-cart-btn" type="button" ${hasAvailableSizes ? '' : 'disabled'}>${hasAvailableSizes ? 'Add to Cart' : 'Out of Stock'}</button>
                 </div>
             `;
             return card;
@@ -492,8 +505,8 @@
         try {
             const restored = StoreCart.load(localStorage, sessionStorage, catalogData);
             cartItems = restored.items;
-            if (restored.removedCount) {
-                showNotification('Some saved cart items are no longer available and were removed.', 'warning');
+            if (restored.removedCount || restored.adjustedCount) {
+                showNotification('Your saved cart was updated to match current product availability.', 'warning');
             }
         } catch (error) {
             cartStorageError = true;
@@ -588,10 +601,12 @@
 
             const sizeType = card.dataset.sizetype;
             const chart = SIZE_CHARTS[sizeType] || SIZE_CHARTS.accessory;
+            const product = PRODUCT_CATALOG.flatMap(category => category.products)
+                .find(item => String(item.id) === card.dataset.productId);
             document.getElementById('preview-size-label').textContent = chart.label;
 
             const row = document.getElementById('preview-size-row');
-            row.innerHTML = sizeChipsMarkup(sizeType);
+            row.innerHTML = sizeChipsMarkup(product);
 
             const measurementEl = document.getElementById('preview-size-measurement');
             const selected = card.dataset.selectedSize;

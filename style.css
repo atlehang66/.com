@@ -1262,6 +1262,12 @@ body {
     transition: border-color .15s, background .15s, color .15s;
 }
 .size-chip:hover { border-color: var(--theme-ink); }
+.size-chip:disabled {
+    color: var(--theme-ink-soft);
+    background: #f0f0f0;
+    cursor: not-allowed;
+    opacity: 0.65;
+}
 .size-chip.active {
     background: var(--theme-ink);
     color: var(--theme-surface);
